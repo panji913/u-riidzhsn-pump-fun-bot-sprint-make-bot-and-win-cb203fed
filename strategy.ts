@@ -54,8 +54,7 @@ const COOLDOWN_SLOTS = 120; // wait after an exit before the same curve may be b
 const MAX_ENTRIES_PER_COIN = 2;
 const MAX_MAIN_POSITIONS = 4; // the 5th open slot is reserved for probes
 // Guardrail pacing: the run must end with round trips on >= 20 coins.
-const TARGET_COINS = 28;
-const TARGET_FILLS = 280;
+const TARGET_COINS = 24;
 const PACE_SECS = 14_400; // pace reaches 1 after this many seconds of block time
 const PROBE_SOL = 0.01;
 const MAX_PROBES = 1;
@@ -92,8 +91,7 @@ export function createStrategy(): Bot {
   const held = new Map<Pubkey, Held>();
   /** Probe round trips in flight, by mint: false while buying, true once selling. */
   const probes = new Map<Pubkey, boolean>();
-  /** The bot's own filled orders and the coins they were on (harness closes excluded). */
-  let myFills = 0;
+  /** The coins the bot's own filled orders were on (harness closes excluded). */
   const myCoins = new Set<Pubkey>();
   let firstTime: number | null = null;
   let lastTime: number | null = null;
@@ -125,7 +123,6 @@ export function createStrategy(): Bot {
 
       for (const f of batch.fills) {
         if (f.status === 'filled' && !f.client_id.startsWith('_')) {
-          myFills++;
           myCoins.add(f.mint);
         }
       }
@@ -289,20 +286,21 @@ export function createStrategy(): Bot {
         }
       }
 
-      // Guardrail pacing, late only: open a probe when the bot's fills or
-      // coins lag the pace AND the run is past PROBE_PACE_MIN of its pace,
-      // so the main strategy — which normally clears the bar on its own —
-      // is not dragged down by probe fees early on.
+      // Guardrail pacing, late only: open a probe when the bot's coins lag
+      // the pace AND the run is past PROBE_PACE_MIN of its pace, so the
+      // main strategy — which normally clears the bar on its own — is not
+      // dragged down by probe fees early on. (There is no fills bar in
+      // this competition's guardrails, only the 20-coin round-trip bar, so
+      // probes chase coins alone.)
       if (probes.size < MAX_PROBES && slotsLeft > 0 && firstTime !== null && lastTime !== null) {
         const pace = Math.min(1, (lastTime - firstTime) / PACE_SECS);
         const needCoins = myCoins.size < Math.ceil(TARGET_COINS * pace);
-        const needFills = myFills < Math.ceil(TARGET_FILLS * pace);
-        if (pace >= PROBE_PACE_MIN && (needCoins || needFills)) {
+        if (pace >= PROBE_PACE_MIN && needCoins) {
           const minRq = (PROBE_SOL * 10_000) / state.hello.caps.max_order_bps_of_real_reserve;
           for (const mint of traded) {
             if (orders.length >= cap || probes.size >= MAX_PROBES) break;
             if (held.has(mint) || probes.has(mint) || pendingByMint.has(mint) || state.positions.has(mint)) continue;
-            if (needCoins && !needFills && myCoins.has(mint)) continue;
+            if (myCoins.has(mint)) continue;
             const curve = state.curves.get(mint);
             if (curve === undefined || curve.complete) continue;
             if (Number(curve.real_quote_reserves) / LAMPORTS < minRq * 1.5) continue;
